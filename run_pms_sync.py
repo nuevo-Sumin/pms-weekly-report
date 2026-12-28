@@ -51,7 +51,7 @@ for _stream_name in ("stdout", "stderr"):
 CURRENT_VERSION = "v1.0.4"
 GITHUB_REPO = "nuevo-Sumin/pms-weekly-report"
 EXE_ASSET_NAME = "PMS_Weekly_Report.exe"
-USER_NOTICE_MESSAGE = "[📢📢📢📢📢] 사용자 여러분 최고 멋져 해피 연말"
+USER_NOTICE_MESSAGE = "[📢📢📢📢📢] 여러분 새해복많이 받으세요 Happy New Year"
 _NOTICE_PRINTED = False
 
 try:
