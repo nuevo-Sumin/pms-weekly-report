@@ -942,7 +942,13 @@ class PmsWeeklyReportBot:
     # --------------------------------------------------------------------------
     # Step 3: PMS 주간보고 화면 입력 및 저장
     # --------------------------------------------------------------------------
-    def step3_submit_to_pms(self, report_text: str, is_last_week: bool = False) -> bool:
+    def step3_submit_to_pms(
+        self,
+        report_text: str,
+        is_last_week: bool = False,
+        monday_start: datetime.datetime = None,
+        friday_end: datetime.datetime = None,
+    ) -> bool:
         print("\n=== [Step 3] PMS 주간보고 등록 화면 입력 및 저장 ===")
         page = self.get_or_create_page("pms.metabuild.co.kr")
 
@@ -977,11 +983,21 @@ class PmsWeeklyReportBot:
 
         page.on("dialog", handle_dialog)
 
-        # 0) 나가기 오류 방지를 위해 목록 화면으로 먼저 이동한 뒤 [등록] 버튼을 클릭해 진입
+        # 0) 나가기 오류 방지를 위해 목록 화면으로 먼저 이동한 뒤 [작성]/[신규] 버튼을 클릭해 진입
+        # (기존 작성 화면에 나가기 확인 SweetAlert2 모달이 떠 있으면 먼저 정리)
+        try:
+            exit_modal_btn = page.locator(".swal2-popup button:has-text('나가기'):visible").first
+            if exit_modal_btn.count() > 0:
+                print("[*] 기존 작성 화면의 '나가기' 확인 팝업 정리...")
+                exit_modal_btn.click()
+                page.wait_for_timeout(800)
+        except Exception:
+            pass
+
         list_url = "https://pms.metabuild.co.kr/mypage/wkly/list"
         print(f"[*] 0-1단계: PMS 주간보고 목록 페이지로 이동: {list_url}")
         page.goto(list_url, wait_until="domcontentloaded")
-        page.wait_for_timeout(1500)
+        page.wait_for_timeout(1800)
 
         # 0-2단계: 페이지 진입 시 자동으로 활성화되는 알림창/오버레이 포커스를 해제하기 위해
         # 사용자 제안에 따라 화면 타이틀인 '주간보고' 텍스트 영역을 먼저 클릭합니다.
@@ -995,26 +1011,56 @@ class PmsWeeklyReportBot:
         except Exception as e:
             print(f"[*] 알림창 포커스 해제 클릭 시도 예외 (무시 가능): {e}")
 
-        # 목록 화면의 [등록] 버튼 탐색 및 클릭 (Vuetify v-btn 컴포넌트 특성 완벽 반영)
-        reg_btn = page.locator(
-            "button.v-btn.bg-primary:has-text('등록'), "
-            "button.v-btn:has(span.v-btn__content:has-text('등록')), "
-            "button.v-btn:has-text('등록'), "
-            "button:has-text('등록')"
-        ).first
+        # 0-3단계: 목록 화면에서 대상 주차의 [작성] 버튼 또는 상단 [신규]/[등록] 버튼 탐색 및 클릭
+        entered_form = False
+        target_range_token = None
+        if monday_start and friday_end:
+            target_range_token = f"{monday_start.strftime('%m.%d')}~{friday_end.strftime('%m.%d')}"
 
-        if wait_visible(reg_btn, 5000):
-            print("[*] 0-3단계: 목록 화면에서 [등록] 버튼 클릭하여 안전하게 등록 폼 진입")
-            try:
-                reg_btn.click()
-            except Exception:
-                reg_btn.click(force=True)
-            page.wait_for_timeout(1500)
+        if target_range_token:
+            # 미작성 주차 안내 카드(예: "12월 4주차 (12.21~12.25) 주간보고가 작성되지 않았습니다.")의 [작성] 버튼 우선 탐색
+            week_write_btn = page.locator(
+                f"xpath=//*[contains(normalize-space(.), '{target_range_token}')]"
+                f"/ancestor-or-self::*[.//button[normalize-space(.)='작성']][1]"
+                f"//button[normalize-space(.)='작성']"
+            ).first
+            if wait_visible(week_write_btn, 3000):
+                print(f"[*] 0-3단계: 미작성 주차({target_range_token}) 카드의 [작성] 버튼 클릭하여 등록 폼 진입")
+                try:
+                    week_write_btn.click()
+                except Exception:
+                    week_write_btn.click(force=True)
+                entered_form = True
+
+        if not entered_form:
+            reg_btn = page.locator(
+                "button.v-btn.bg-primary:has-text('신규'):visible, "
+                "button.v-btn:has(span.v-btn__content:has-text('신규')):visible, "
+                "button:has-text('신규'):visible, "
+                "button.v-btn.bg-primary:has-text('등록'):visible, "
+                "button.v-btn:has(span.v-btn__content:has-text('등록')):visible, "
+                "button:has-text('등록'):visible, "
+                "button:has-text('작성'):visible"
+            ).first
+
+            if wait_visible(reg_btn, 5000):
+                btn_label = (reg_btn.inner_text() or "").strip()
+                print(f"[*] 0-3단계: 목록 화면에서 [{btn_label}] 버튼 클릭하여 안전하게 등록 폼 진입")
+                try:
+                    reg_btn.click()
+                except Exception:
+                    reg_btn.click(force=True)
+                entered_form = True
+
+        if entered_form:
+            page.wait_for_timeout(2000)
             page.wait_for_load_state("domcontentloaded")
         else:
-            print("[!] 목록 화면에서 [등록] 버튼을 직접 찾지 못해 /save 주소로 직접 이동합니다.")
-            pms_url = "https://pms.metabuild.co.kr/mypage/wkly/save"
-            page.goto(pms_url, wait_until="domcontentloaded")
+            fallback_url = "https://pms.metabuild.co.kr/mypage/wkly/save"
+            if monday_start:
+                fallback_url = f"{fallback_url}?stdt={monday_start.strftime('%Y-%m-%d')}"
+            print(f"[!] 목록 화면에서 진입 버튼을 찾지 못해 직접 이동합니다: {fallback_url}")
+            page.goto(fallback_url, wait_until="domcontentloaded")
             page.wait_for_timeout(2000)
 
         print(f"[+] 주간보고 등록 폼 진입 완료: {page.url}")
@@ -1522,7 +1568,14 @@ def main():
         if not bot.browser:
             bot.connect()
         try:
-            return bool(bot.step3_submit_to_pms(report_text, is_last_week=is_last_week))
+            return bool(
+                bot.step3_submit_to_pms(
+                    report_text,
+                    is_last_week=is_last_week,
+                    monday_start=monday_start,
+                    friday_end=friday_end,
+                )
+            )
         finally:
             bot.close()
     else:
