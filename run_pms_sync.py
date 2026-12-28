@@ -48,7 +48,7 @@ for _stream_name in ("stdout", "stderr"):
         except Exception:
             pass
 
-CURRENT_VERSION = "v1.0.4"
+CURRENT_VERSION = "v1.0.5"
 GITHUB_REPO = "nuevo-Sumin/pms-weekly-report"
 EXE_ASSET_NAME = "PMS_Weekly_Report.exe"
 USER_NOTICE_MESSAGE = "[📢📢📢📢📢] 여러분 새해복많이 받으세요 Happy New Year"
@@ -940,6 +940,59 @@ class PmsWeeklyReportBot:
         return self.weekly_csv_file
 
     # --------------------------------------------------------------------------
+    # Step 0.5: PMS 지난주 주간보고 등록/제출 상태 자동 확인
+    # --------------------------------------------------------------------------
+    def check_last_week_status(
+        self, last_mon: datetime.datetime, last_fri: datetime.datetime
+    ) -> str:
+        """
+        PMS 주간보고 목록 페이지(/mypage/wkly/list)에서 지난주(MM.DD~MM.DD) 상태를 판별합니다.
+        반환값:
+          - 'missing'   : 미작성(미등록) 상태
+          - 'draft'     : 작성중(임시저장, 미제출) 상태
+          - 'submitted' : 제출 또는 완료됨
+          - 'unknown'   : 페이지 미로드/로그인 필요 등 판별 불가
+        """
+        try:
+            page = self.get_or_create_page("pms.metabuild.co.kr")
+            # 기존 작성 화면에 나가기 확인 모달이 열려 있으면 정리
+            try:
+                exit_modal_btn = page.locator(".swal2-popup button:has-text('나가기'):visible").first
+                if exit_modal_btn.count() > 0:
+                    exit_modal_btn.click()
+                    page.wait_for_timeout(600)
+            except Exception:
+                pass
+
+            list_url = "https://pms.metabuild.co.kr/mypage/wkly/list"
+            if "/mypage/wkly/list" not in page.url:
+                page.goto(list_url, wait_until="domcontentloaded")
+            else:
+                page.reload(wait_until="domcontentloaded")
+            page.wait_for_timeout(1800)
+
+            body_text = page.inner_text("body")
+            if "주간보고" not in body_text:
+                return "unknown"
+
+            token = f"{last_mon.strftime('%m.%d')}~{last_fri.strftime('%m.%d')}"
+            for line in body_text.splitlines():
+                stripped = line.strip()
+                if token in stripped:
+                    if "작성되지 않았습니다" in stripped:
+                        return "missing"
+                    if "제출되지 않았습니다" in stripped:
+                        return "draft"
+
+            if token in body_text:
+                return "submitted"
+
+            return "missing"
+        except Exception as e:
+            print(f"[*] PMS 지난주 등록 상태 자동 확인 중 예외 (무시 가능): {e}")
+            return "unknown"
+
+    # --------------------------------------------------------------------------
     # Step 3: PMS 주간보고 화면 입력 및 저장
     # --------------------------------------------------------------------------
     def step3_submit_to_pms(
@@ -1303,7 +1356,11 @@ class PmsWeeklyReportBot:
             print("    현재 PMS 시스템에 '작성중' 상태로 1차 저장이 완료되었습니다.")
             print("    열려 있는 브라우저 화면에서 입력된 내용을 최종 확인하신 후,")
             if is_last_week:
-                print("    ⚠️  [지난주 기준 작성] PMS 화면에서 '보고 주차/기간'을 지난주로 직접 변경한 뒤,")
+                expected_stdt = monday_start.strftime("%Y-%m-%d") if monday_start else ""
+                if expected_stdt and expected_stdt in before_save_url:
+                    print("    ✅ [지난주 기준 작성] 보고 주차/기간이 지난주로 자동 선택되었습니다. 화면에서 한 번 더 확인 후,")
+                else:
+                    print("    ⚠️  [지난주 기준 작성] PMS 화면에서 '보고 주차/기간'을 지난주로 직접 확인/변경한 뒤,")
             print("    진행상태를 [제출]로 변경하여 최종 제출을 완료해 주세요.")
             print("=" * 68)
             return True
@@ -1331,45 +1388,6 @@ def main():
 
     if USER_NOTICE_MESSAGE and not _NOTICE_PRINTED:
         print(USER_NOTICE_MESSAGE)
-
-    # 기준일자 및 주간 범위 계산 (금요일 기준)
-    is_last_week = False
-    if args.date:
-        base_dt = datetime.datetime.strptime(args.date, "%Y-%m-%d").date()
-    else:
-        base_dt = get_korea_today()
-        if not args.auto_yes:
-            this_mon, this_fri = get_this_week_range(base_dt)
-            last_week_dt = base_dt - datetime.timedelta(days=7)
-            last_mon, last_fri = get_this_week_range(last_week_dt)
-            print("\n------------------------------------------------------------")
-            print(" [기준 주차 선택]")
-            print("------------------------------------------------------------")
-            print(f"  - 기본값(Enter / N): 이번 주 기준 ({this_mon.strftime('%Y-%m-%d')} ~ {this_fri.strftime('%Y-%m-%d')})")
-            print(f"  - Y 입력 시        : 지난주 기준 ({last_mon.strftime('%Y-%m-%d')} ~ {last_fri.strftime('%Y-%m-%d')})")
-            print("  ※ [주의] 지난주 기준으로 작성할 경우, PMS 등록 화면의 '주차'는")
-            print("           자동 선택되지 않으므로 직접 선택해 주셔야 합니다.")
-            try:
-                lw_ans = input("[?] 지난주 주간보고를 미등록하여 '지난주 기준'으로 작성하시겠습니까? (y/N, 기본값: N): ").strip().lower()
-            except (EOFError, KeyboardInterrupt):
-                lw_ans = "n"
-
-            if lw_ans in ["y", "yes"]:
-                base_dt = last_week_dt
-                is_last_week = True
-                print(f"[*] 지난주 기준({last_mon.strftime('%Y-%m-%d')} ~ {last_fri.strftime('%Y-%m-%d')})으로 설정합니다.")
-            else:
-                print(f"[*] 이번 주 기준({this_mon.strftime('%Y-%m-%d')} ~ {this_fri.strftime('%Y-%m-%d')})으로 진행합니다.")
-
-    monday_start, friday_end = get_this_week_range(base_dt)
-    week_label = "지난주 보고 대상 범위" if is_last_week else "이번 주 보고 대상 범위"
-    print("=" * 65)
-    print(f" PMS 주간보고 자동화 동기화 ({CURRENT_VERSION})")
-    print(f" - 기준일자: {base_dt.strftime('%Y-%m-%d')} (금요일 기준)")
-    print(f" - {week_label}: {monday_start.strftime('%Y-%m-%d')} ~ {friday_end.strftime('%Y-%m-%d')}")
-    if is_last_week:
-        print(" - ※ PMS 등록 화면의 주차는 직접 지난주로 선택해 주세요.")
-    print("=" * 65)
 
     base_dir = get_base_dir()
     bot = PmsWeeklyReportBot(cdp_url=args.cdp_url, work_dir=base_dir)
@@ -1414,6 +1432,81 @@ def main():
                 print("[+] 1번째 탭(Redmine 내 일감 목록)으로 이동 완료!")
             except Exception as e:
                 print(f"[*] 1번째 탭 이동 중 예외 (무시 가능): {e}")
+
+    # --------------------------------------------------------------------------
+    # 기준일자 및 주간 범위 결정 (PMS 지난주 미등록 여부 자동 감지)
+    # --------------------------------------------------------------------------
+    is_last_week = False
+    if args.date:
+        base_dt = datetime.datetime.strptime(args.date, "%Y-%m-%d").date()
+    else:
+        base_dt = get_korea_today()
+        this_mon, this_fri = get_this_week_range(base_dt)
+        last_week_dt = base_dt - datetime.timedelta(days=7)
+        last_mon, last_fri = get_this_week_range(last_week_dt)
+
+        lw_status = "unknown"
+        if not args.csv and not args.skip_pms:
+            print(f"\n[*] PMS에서 지난주({last_mon.strftime('%m.%d')}~{last_fri.strftime('%m.%d')}) 주간보고 등록 여부를 확인하는 중...")
+            try:
+                if not bot.browser:
+                    bot.connect()
+                lw_status = bot.check_last_week_status(last_mon, last_fri)
+            except Exception as e:
+                print(f"[*] PMS 지난주 등록 상태 확인 생략: {e}")
+                lw_status = "unknown"
+
+        if lw_status == "submitted":
+            print(f"[+] 지난주({last_mon.strftime('%Y-%m-%d')} ~ {last_fri.strftime('%Y-%m-%d')}) 주간보고 제출 완료 확인됨 -> 이번 주 기준으로 진행합니다.")
+        elif lw_status == "draft":
+            print(f"[!] 참고: 지난주({last_mon.strftime('%Y-%m-%d')} ~ {last_fri.strftime('%Y-%m-%d')}) 주간보고가 '작성중(미제출)' 상태입니다. (PMS에서 제출 여부를 확인해 주세요)")
+            print(f"[*] 이번 주 기준({this_mon.strftime('%Y-%m-%d')} ~ {this_fri.strftime('%Y-%m-%d')})으로 진행합니다.")
+        elif lw_status == "missing":
+            print("\n------------------------------------------------------------")
+            print(f" [!] 지난주({last_mon.strftime('%Y-%m-%d')} ~ {last_fri.strftime('%Y-%m-%d')}) 주간보고가 미등록(미작성) 상태입니다!")
+            print("------------------------------------------------------------")
+            if not args.auto_yes:
+                print(f"  - 기본값(Enter / Y): 지난주 기준 ({last_mon.strftime('%Y-%m-%d')} ~ {last_fri.strftime('%Y-%m-%d')})")
+                print(f"  - N 입력 시        : 이번 주 기준 ({this_mon.strftime('%Y-%m-%d')} ~ {this_fri.strftime('%Y-%m-%d')})")
+                try:
+                    lw_ans = input("[?] 미등록된 '지난주 기준'으로 먼저 작성하시겠습니까? (Y/n, 기본값: Y): ").strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    lw_ans = "y"
+
+                if lw_ans in ["", "y", "yes"]:
+                    base_dt = last_week_dt
+                    is_last_week = True
+                    print(f"[*] 지난주 기준({last_mon.strftime('%Y-%m-%d')} ~ {last_fri.strftime('%Y-%m-%d')})으로 설정합니다.")
+                else:
+                    print(f"[*] 이번 주 기준({this_mon.strftime('%Y-%m-%d')} ~ {this_fri.strftime('%Y-%m-%d')})으로 진행합니다.")
+            else:
+                print(f"[*] --auto-yes 옵션으로 이번 주 기준({this_mon.strftime('%Y-%m-%d')} ~ {this_fri.strftime('%Y-%m-%d')})으로 진행합니다.")
+        else:
+            if not args.auto_yes:
+                print("\n------------------------------------------------------------")
+                print(" [기준 주차 선택]")
+                print("------------------------------------------------------------")
+                print(f"  - 기본값(Enter / N): 이번 주 기준 ({this_mon.strftime('%Y-%m-%d')} ~ {this_fri.strftime('%Y-%m-%d')})")
+                print(f"  - Y 입력 시        : 지난주 기준 ({last_mon.strftime('%Y-%m-%d')} ~ {last_fri.strftime('%Y-%m-%d')})")
+                try:
+                    lw_ans = input("[?] 지난주 주간보고를 미등록하여 '지난주 기준'으로 작성하시겠습니까? (y/N, 기본값: N): ").strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    lw_ans = "n"
+
+                if lw_ans in ["y", "yes"]:
+                    base_dt = last_week_dt
+                    is_last_week = True
+                    print(f"[*] 지난주 기준({last_mon.strftime('%Y-%m-%d')} ~ {last_fri.strftime('%Y-%m-%d')})으로 설정합니다.")
+                else:
+                    print(f"[*] 이번 주 기준({this_mon.strftime('%Y-%m-%d')} ~ {this_fri.strftime('%Y-%m-%d')})으로 진행합니다.")
+
+    monday_start, friday_end = get_this_week_range(base_dt)
+    week_label = "지난주 보고 대상 범위" if is_last_week else "이번 주 보고 대상 범위"
+    print("=" * 65)
+    print(f" PMS 주간보고 자동화 동기화 ({CURRENT_VERSION})")
+    print(f" - 기준일자: {base_dt.strftime('%Y-%m-%d')} (금요일 기준)")
+    print(f" - {week_label}: {monday_start.strftime('%Y-%m-%d')} ~ {friday_end.strftime('%Y-%m-%d')}")
+    print("=" * 65)
 
     # --------------------------------------------------------------------------
     # Step 1: CSV 확보
