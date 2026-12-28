@@ -942,10 +942,34 @@ class PmsWeeklyReportBot:
     # --------------------------------------------------------------------------
     # Step 3: PMS 주간보고 화면 입력 및 저장
     # --------------------------------------------------------------------------
-    def step3_submit_to_pms(self, report_text: str, is_last_week: bool = False):
+    def step3_submit_to_pms(self, report_text: str, is_last_week: bool = False) -> bool:
         print("\n=== [Step 3] PMS 주간보고 등록 화면 입력 및 저장 ===")
         page = self.get_or_create_page("pms.metabuild.co.kr")
-        
+
+        def wait_visible(locator, timeout_ms: int = 5000) -> bool:
+            try:
+                locator.wait_for(state="visible", timeout=timeout_ms)
+                return True
+            except Exception:
+                return False
+
+        def read_swal_message() -> str:
+            try:
+                parts = []
+                title_loc = page.locator(".swal2-popup .swal2-title").first
+                if title_loc.count() > 0:
+                    t = title_loc.inner_text().strip()
+                    if t:
+                        parts.append(t)
+                html_loc = page.locator(".swal2-popup .swal2-html-container").first
+                if html_loc.count() > 0:
+                    h = html_loc.inner_text().strip()
+                    if h:
+                        parts.append(h)
+                return " / ".join(parts)
+            except Exception:
+                return ""
+
         # PMS 다이얼로그(alert/confirm/beforeunload 나가기 확인창) 자동 수락 핸들러 등록
         def handle_dialog(dialog):
             print(f"[!] PMS 알림/확인 팝업 감지: '{dialog.message}' -> 자동 확인(Accept) 처리")
@@ -963,7 +987,7 @@ class PmsWeeklyReportBot:
         # 사용자 제안에 따라 화면 타이틀인 '주간보고' 텍스트 영역을 먼저 클릭합니다.
         try:
             title_elem = page.locator("span.text-h5.font-weight-black:has-text('주간보고'), span.text-h5:has-text('주간보고'), span:has-text('주간보고')").first
-            if title_elem.is_visible(timeout=3000):
+            if wait_visible(title_elem, 3000):
                 print("[*] 0-2단계: 알림창 포커스 해제를 위해 '주간보고' 타이틀 영역 클릭")
                 title_elem.click()
                 page.keyboard.press("Escape")
@@ -979,7 +1003,7 @@ class PmsWeeklyReportBot:
             "button:has-text('등록')"
         ).first
 
-        if reg_btn.is_visible(timeout=5000):
+        if wait_visible(reg_btn, 5000):
             print("[*] 0-3단계: 목록 화면에서 [등록] 버튼 클릭하여 안전하게 등록 폼 진입")
             try:
                 reg_btn.click()
@@ -996,37 +1020,41 @@ class PmsWeeklyReportBot:
         print(f"[+] 주간보고 등록 폼 진입 완료: {page.url}")
 
         # 1) 진척률(%) 입력: 100
-        # 라벨 '진척률' 상위 컨테이너(.wkly-field-col) 내 실제 입력란을 즉시 타겟팅하여 30초 대기 없이 0.1초 내 초고속 주입
+        # 라벨 '진척률' 상위 컨테이너(.wkly-field-col) 내 실제 입력란을 타겟팅하여 Vue v-model까지 확실히 반영
         print("[*] 1. 진척률(100) 입력 시도...")
         prgr_input = page.locator("span:has-text('진척률')").locator("xpath=ancestor::div[contains(@class, 'wkly-field-col')]//input").first
 
-        try:
-            prgr_input.wait_for(state="attached", timeout=5000)
-            prgr_input.evaluate("""el => {
-                el.focus();
-                el.value = '100';
-                el.dispatchEvent(new Event('input', { bubbles: true }));
-                el.dispatchEvent(new Event('change', { bubbles: true }));
-                el.dispatchEvent(new Event('blur', { bubbles: true }));
-            }""")
+        def set_progress_input(input_loc) -> str:
+            input_loc.wait_for(state="attached", timeout=5000)
+            try:
+                input_loc.click(timeout=2000)
+                input_loc.fill("100", timeout=2000)
+            except Exception:
+                input_loc.evaluate("""el => {
+                    el.focus();
+                    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+                    if (setter) setter.call(el, '100');
+                    else el.value = '100';
+                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                    el.dispatchEvent(new Event('blur', { bubbles: true }));
+                }""")
             page.keyboard.press("Tab")
-            current_val = prgr_input.input_value()
+            return input_loc.input_value()
+
+        try:
+            current_val = set_progress_input(prgr_input)
             print(f"[+] 라벨 상위 컨테이너 기반 진척률 입력 완료 (확인된 값: {current_val}%)")
         except Exception as e:
             print(f"[!] 1차 진척률 입력 시도 중 예외 ({e}), 보조 셀렉터 시도...")
             backup_input = page.locator(".wkly-field-box--rate input, input[min='0'][max='100']:not([readonly])").first
-            backup_input.evaluate("""el => {
-                el.focus();
-                el.value = '100';
-                el.dispatchEvent(new Event('input', { bubbles: true }));
-                el.dispatchEvent(new Event('change', { bubbles: true }));
-                el.dispatchEvent(new Event('blur', { bubbles: true }));
-            }""")
-            print(f"[+] 보조 셀렉터 기반 진척률 입력 완료 (확인된 값: {backup_input.input_value()}%)")
+            current_val = set_progress_input(backup_input)
+            print(f"[+] 보조 셀렉터 기반 진척률 입력 완료 (확인된 값: {current_val}%)")
 
         # 2) 보고 내용 주입 ('금주 실적' 및 '차주 계획' ProseMirror 에디터)
-        print("[*] 2. Tiptap ProseMirror 에디터 내용 주입 시도...")
+        print("[*] 2. Tiptap ProseMirror 에디터 로딩 대기 및 내용 주입 시도...")
         editors = page.locator("div.tiptap.ProseMirror[contenteditable='true']")
+        wait_visible(editors.first, 10000)
         editor_count = editors.count()
         print(f"[*] 감지된 Tiptap ProseMirror 에디터 수: {editor_count}개")
 
@@ -1058,34 +1086,78 @@ class PmsWeeklyReportBot:
         this_week_html = to_tiptap_html(report_text)
         next_week_html = to_tiptap_html(next_week_text)
 
-        def set_editor_content(editor_locator, html_str):
-            try:
-                editor_locator.click()
-            except Exception:
-                pass
+        def set_editor_content(editor_locator, html_str: str, plain_str: str, label: str):
+            editor_locator.scroll_into_view_if_needed()
+            editor_locator.click()
+            page.wait_for_timeout(150)
+            page.keyboard.press("Control+a")
+            page.keyboard.press("Backspace")
+            page.wait_for_timeout(150)
+
+            # 1차 시도: ProseMirror 네이티브 paste 이벤트로 주입 (EditorState 및 Vue v-model 동기화 보장)
             editor_locator.evaluate("""
-                (el, html) => {
+                (el, payload) => {
                     el.focus();
-                    el.innerHTML = html;
-                    el.dispatchEvent(new Event('input', { bubbles: true }));
-                    el.dispatchEvent(new Event('change', { bubbles: true }));
-                    el.dispatchEvent(new Event('blur', { bubbles: true }));
+                    const dt = new DataTransfer();
+                    dt.setData('text/html', payload.html);
+                    dt.setData('text/plain', payload.plain);
+                    const pasteEvent = new ClipboardEvent('paste', {
+                        clipboardData: dt,
+                        bubbles: true,
+                        cancelable: true
+                    });
+                    el.dispatchEvent(pasteEvent);
                 }
-            """, html_str)
+            """, {"html": html_str, "plain": plain_str})
+            page.wait_for_timeout(300)
+
+            current_len = editor_locator.evaluate("el => (el.innerText || '').trim().length")
+
+            # 2차 폴백: execCommand('insertHTML')
+            if current_len == 0:
+                print(f"[*] '{label}' 에디터 paste 주입 미반영 -> execCommand 폴백 시도")
+                editor_locator.evaluate("""
+                    (el, html) => {
+                        el.focus();
+                        document.execCommand('selectAll', false, null);
+                        document.execCommand('insertHTML', false, html);
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                    }
+                """, html_str)
+                page.wait_for_timeout(300)
+                current_len = editor_locator.evaluate("el => (el.innerText || '').trim().length")
+
+            # 3차 폴백: innerHTML 직접 설정 후 MutationObserver 반영 대기
+            if current_len == 0:
+                print(f"[*] '{label}' 에디터 execCommand 폴백 미반영 -> innerHTML 폴백 시도")
+                editor_locator.evaluate("""
+                    (el, html) => {
+                        el.focus();
+                        el.innerHTML = html;
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                        el.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                """, html_str)
+                page.wait_for_timeout(400)
+                current_len = editor_locator.evaluate("el => (el.innerText || '').trim().length")
+
+            # ProseMirror/Vue onUpdate 완료 후 blur 처리
+            editor_locator.evaluate("el => el.dispatchEvent(new Event('blur', { bubbles: true }))")
+            print(f"[+] '{label}' 에디터 내용 주입 완료 (반영 글자 수: {current_len}자)")
 
         if editor_count >= 2:
             # 1번째 에디터: 금주 실적 / 진척사항
             print("[*] '금주 실적' 에디터에 주간보고 내용 주입")
-            set_editor_content(editors.nth(0), this_week_html)
-            page.wait_for_timeout(500)
+            set_editor_content(editors.nth(0), this_week_html, report_text, "금주 실적")
+            page.wait_for_timeout(400)
 
             # 2번째 에디터: 차주 계획 / 진행예정 사항
             print("[*] '차주 계획' 에디터에 차주 계획 내용 주입 (첫 줄 ## 차주 계획, 수행요약 제외 후 업무 세부 내역만)")
-            set_editor_content(editors.nth(1), next_week_html)
-            page.wait_for_timeout(500)
+            set_editor_content(editors.nth(1), next_week_html, next_week_text, "차주 계획")
+            page.wait_for_timeout(400)
         elif editor_count == 1:
             print("[*] 단일 에디터에 내용 주입")
-            set_editor_content(editors.nth(0), this_week_html)
+            set_editor_content(editors.nth(0), this_week_html, report_text, "단일 에디터")
         else:
             print("[!] Tiptap ProseMirror 에디터를 찾지 못했습니다. 일반 textarea를 탐색합니다.")
             textareas = page.locator("textarea")
@@ -1095,62 +1167,106 @@ class PmsWeeklyReportBot:
             elif textareas.count() == 1:
                 textareas.nth(0).fill(report_text)
 
-        page.wait_for_timeout(1000)
+        page.wait_for_timeout(800)
 
         # 3) 상단 [저장] 버튼 클릭 및 2차 SweetAlert2 팝업 [저장] 버튼 클릭
         print("[*] 3-1단계: 상단 [저장] 버튼 클릭 시도...")
+        before_save_url = page.url
         save_btn = page.locator(
-            "button.v-btn.bg-primary:has-text('저장'), "
-            "button.v-btn:has(span.v-btn__content:has-text('저장')), "
-            "button.v-btn:has-text('저장'), "
-            "button:has-text('저장'), "
-            "a:has-text('저장')"
-        ).first
-        save_btn.click()
-        print("[+] 상단 [저장] 버튼 클릭 완료. 저장 확인 팝업 대기...")
-        page.wait_for_timeout(1200)
-
-        # 3-2단계: SweetAlert2 저장 확인 팝업 ("저장하시겠습니까?")의 [저장] 버튼 클릭
-        print("[*] 3-2단계: SweetAlert2 저장 확인 팝업 처리 중...")
-        swal_confirm_btn = page.locator(
-            "button.swal2-confirm.custom-swal2-confrim, "
-            "button.swal2-confirm:has-text('저장'), "
-            "button.swal2-styled:has-text('저장')"
+            "button.v-btn.bg-primary:has-text('저장'):visible, "
+            "button.v-btn:has(span.v-btn__content:has-text('저장')):visible, "
+            "button.v-btn:has-text('저장'):visible, "
+            "button:has-text('저장'):visible, "
+            "a:has-text('저장'):visible"
         ).first
 
+        if not wait_visible(save_btn, 5000):
+            print("[!] 상단 [저장] 버튼을 찾지 못했습니다. 브라우저에서 직접 저장해 주세요.")
+            return False
+
+        save_btn.scroll_into_view_if_needed()
         try:
-            if swal_confirm_btn.is_visible(timeout=5000):
+            save_btn.click(timeout=5000)
+        except Exception:
+            save_btn.click(force=True)
+        print("[+] 상단 [저장] 버튼 클릭 완료. 저장 확인 팝업 대기...")
+
+        # 3-2단계: SweetAlert2 저장 확인 팝업 ("저장하시겠습니까?") 대기 및 [저장] 버튼 클릭
+        print("[*] 3-2단계: SweetAlert2 저장 확인 팝업 대기 중...")
+        swal_popup = page.locator(".swal2-popup").first
+        save_confirmed = False
+
+        if not wait_visible(swal_popup, 5000):
+            # 팝업이 안 떴고 URL도 그대로면 저장 버튼 1회 재시도
+            if page.url == before_save_url:
+                print("[*] 저장 확인 팝업이 아직 표시되지 않아 [저장] 버튼을 1회 재클릭합니다...")
+                try:
+                    save_btn.click(force=True)
+                except Exception:
+                    pass
+                wait_visible(swal_popup, 5000)
+
+        if wait_visible(swal_popup, 1000):
+            popup_msg = read_swal_message()
+            if popup_msg:
+                print(f"[*] 감지된 팝업 내용: {popup_msg}")
+
+            swal_confirm_btn = page.locator(
+                "button.swal2-confirm.custom-swal2-confrim, "
+                "button.swal2-confirm:has-text('저장'), "
+                "button.swal2-styled:has-text('저장')"
+            ).first
+
+            if wait_visible(swal_confirm_btn, 2000):
                 print("[+] 저장 확인 팝업 감지: [저장] 버튼 클릭")
                 swal_confirm_btn.click()
+                save_confirmed = True
                 page.wait_for_timeout(1500)
             else:
-                print("[*] SweetAlert2 저장 팝업이 표시되지 않았거나 이미 처리되었습니다.")
-        except Exception as e:
-            print(f"[*] 확인 팝업 처리 중 예외 (무시 가능): {e}")
+                # [저장] 버튼이 아닌 경고/유효성 오류 팝업인 경우
+                print(f"[!] 저장 확인 팝업 대신 안내/경고 팝업이 표시되었습니다: {popup_msg}")
+                return False
+        elif page.url != before_save_url:
+            print(f"[+] 저장 후 페이지 이동 감지 ({page.url})")
+            save_confirmed = True
+        else:
+            print("[!] 경고: SweetAlert2 저장 확인 팝업이 표시되지 않았습니다. 저장이 완료되지 않았을 수 있습니다.")
 
         # 3-3단계: 저장 완료 안내 팝업(예: '저장되었습니다' 확인 버튼) 처리
-        try:
-            swal_ok_btn = page.locator(
-                "button.swal2-confirm:has-text('확인'), "
-                "button.swal2-confirm"
-            ).first
-            if swal_ok_btn.is_visible(timeout=3000):
-                print("[+] 저장 완료 안내 팝업 감지: [확인] 버튼 클릭")
-                swal_ok_btn.click()
-                page.wait_for_timeout(1000)
-        except Exception:
-            pass
+        if save_confirmed:
+            try:
+                swal_ok_btn = page.locator(
+                    "button.swal2-confirm:has-text('확인'), "
+                    "button.swal2-confirm"
+                ).first
+                if wait_visible(swal_ok_btn, 5000):
+                    done_msg = read_swal_message()
+                    if done_msg:
+                        print(f"[+] 저장 결과 팝업: {done_msg}")
+                    print("[+] 저장 완료 안내 팝업 감지: [확인] 버튼 클릭")
+                    swal_ok_btn.click()
+                    page.wait_for_timeout(1000)
+            except Exception as e:
+                print(f"[*] 완료 팝업 처리 중 예외 (무시 가능): {e}")
 
-        print("\n" + "=" * 68)
-        print(" [✔] PMS 주간보고 1차 등록(임시저장) 완료!")
-        print("=" * 68)
-        print(" 📌 [필독 안내]")
-        print("    현재 PMS 시스템에 '작성중' 상태로 1차 저장이 완료되었습니다.")
-        print("    열려 있는 브라우저 화면에서 입력된 내용을 최종 확인하신 후,")
-        if is_last_week:
-            print("    ⚠️  [지난주 기준 작성] PMS 화면에서 '보고 주차/기간'을 지난주로 직접 변경한 뒤,")
-        print("    진행상태를 [제출]로 변경하여 최종 제출을 완료해 주세요.")
-        print("=" * 68)
+        if save_confirmed:
+            print("\n" + "=" * 68)
+            print(" [✔] PMS 주간보고 1차 등록(임시저장) 완료!")
+            print("=" * 68)
+            print(" 📌 [필독 안내]")
+            print("    현재 PMS 시스템에 '작성중' 상태로 1차 저장이 완료되었습니다.")
+            print("    열려 있는 브라우저 화면에서 입력된 내용을 최종 확인하신 후,")
+            if is_last_week:
+                print("    ⚠️  [지난주 기준 작성] PMS 화면에서 '보고 주차/기간'을 지난주로 직접 변경한 뒤,")
+            print("    진행상태를 [제출]로 변경하여 최종 제출을 완료해 주세요.")
+            print("=" * 68)
+            return True
+        else:
+            print("\n" + "=" * 68)
+            print(" [!] PMS 주간보고 자동 저장이 확인되지 않았습니다.")
+            print("     열려 있는 브라우저 화면에서 입력 내용을 확인하고 직접 [저장] 버튼을 눌러주세요.")
+            print("=" * 68)
+            return False
 
 
 # ==============================================================================
@@ -1406,8 +1522,7 @@ def main():
         if not bot.browser:
             bot.connect()
         try:
-            bot.step3_submit_to_pms(report_text, is_last_week=is_last_week)
-            return True
+            return bool(bot.step3_submit_to_pms(report_text, is_last_week=is_last_week))
         finally:
             bot.close()
     else:
