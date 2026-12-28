@@ -48,7 +48,7 @@ for _stream_name in ("stdout", "stderr"):
         except Exception:
             pass
 
-CURRENT_VERSION = "v1.0.3"
+CURRENT_VERSION = "v1.0.4"
 GITHUB_REPO = "nuevo-Sumin/pms-weekly-report"
 EXE_ASSET_NAME = "PMS_Weekly_Report.exe"
 USER_NOTICE_MESSAGE = "[📢📢📢📢📢] 사용자 여러분 최고 멋져 해피 연말"
@@ -548,6 +548,8 @@ def generate_weekly_report_text(tasks: list, monday_start: datetime.datetime, fr
     def passes_weekly_filter(t):
         status = t["status"]
         if status in ["신규", "진행중"]:
+            if t["createDate"] and t["createDate"] > friday_end:
+                return False, "after_target_week"
             if t["createDate"] and t["createDate"] < threshold_dt:
                 if str(t["id"]) not in allowed_long_term_ids:
                     return False, "long_term"
@@ -940,7 +942,7 @@ class PmsWeeklyReportBot:
     # --------------------------------------------------------------------------
     # Step 3: PMS 주간보고 화면 입력 및 저장
     # --------------------------------------------------------------------------
-    def step3_submit_to_pms(self, report_text: str):
+    def step3_submit_to_pms(self, report_text: str, is_last_week: bool = False):
         print("\n=== [Step 3] PMS 주간보고 등록 화면 입력 및 저장 ===")
         page = self.get_or_create_page("pms.metabuild.co.kr")
         
@@ -1145,6 +1147,8 @@ class PmsWeeklyReportBot:
         print(" 📌 [필독 안내]")
         print("    현재 PMS 시스템에 '작성중' 상태로 1차 저장이 완료되었습니다.")
         print("    열려 있는 브라우저 화면에서 입력된 내용을 최종 확인하신 후,")
+        if is_last_week:
+            print("    ⚠️  [지난주 기준 작성] PMS 화면에서 '보고 주차/기간'을 지난주로 직접 변경한 뒤,")
         print("    진행상태를 [제출]로 변경하여 최종 제출을 완료해 주세요.")
         print("=" * 68)
 
@@ -1163,19 +1167,46 @@ def main():
 
     args = parser.parse_args()
 
+    if USER_NOTICE_MESSAGE and not _NOTICE_PRINTED:
+        print(USER_NOTICE_MESSAGE)
+
     # 기준일자 및 주간 범위 계산 (금요일 기준)
+    is_last_week = False
     if args.date:
         base_dt = datetime.datetime.strptime(args.date, "%Y-%m-%d").date()
     else:
         base_dt = get_korea_today()
+        if not args.auto_yes:
+            this_mon, this_fri = get_this_week_range(base_dt)
+            last_week_dt = base_dt - datetime.timedelta(days=7)
+            last_mon, last_fri = get_this_week_range(last_week_dt)
+            print("\n------------------------------------------------------------")
+            print(" [기준 주차 선택]")
+            print("------------------------------------------------------------")
+            print(f"  - 기본값(Enter / N): 이번 주 기준 ({this_mon.strftime('%Y-%m-%d')} ~ {this_fri.strftime('%Y-%m-%d')})")
+            print(f"  - Y 입력 시        : 지난주 기준 ({last_mon.strftime('%Y-%m-%d')} ~ {last_fri.strftime('%Y-%m-%d')})")
+            print("  ※ [주의] 지난주 기준으로 작성할 경우, PMS 등록 화면의 '주차'는")
+            print("           자동 선택되지 않으므로 직접 선택해 주셔야 합니다.")
+            try:
+                lw_ans = input("[?] 지난주 주간보고를 미등록하여 '지난주 기준'으로 작성하시겠습니까? (y/N, 기본값: N): ").strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                lw_ans = "n"
+
+            if lw_ans in ["y", "yes"]:
+                base_dt = last_week_dt
+                is_last_week = True
+                print(f"[*] 지난주 기준({last_mon.strftime('%Y-%m-%d')} ~ {last_fri.strftime('%Y-%m-%d')})으로 설정합니다.")
+            else:
+                print(f"[*] 이번 주 기준({this_mon.strftime('%Y-%m-%d')} ~ {this_fri.strftime('%Y-%m-%d')})으로 진행합니다.")
 
     monday_start, friday_end = get_this_week_range(base_dt)
-    if USER_NOTICE_MESSAGE and not _NOTICE_PRINTED:
-        print(USER_NOTICE_MESSAGE)
+    week_label = "지난주 보고 대상 범위" if is_last_week else "이번 주 보고 대상 범위"
     print("=" * 65)
     print(f" PMS 주간보고 자동화 동기화 ({CURRENT_VERSION})")
     print(f" - 기준일자: {base_dt.strftime('%Y-%m-%d')} (금요일 기준)")
-    print(f" - 이번 주 보고 대상 범위: {monday_start.strftime('%Y-%m-%d')} ~ {friday_end.strftime('%Y-%m-%d')}")
+    print(f" - {week_label}: {monday_start.strftime('%Y-%m-%d')} ~ {friday_end.strftime('%Y-%m-%d')}")
+    if is_last_week:
+        print(" - ※ PMS 등록 화면의 주차는 직접 지난주로 선택해 주세요.")
     print("=" * 65)
 
     base_dir = get_base_dir()
@@ -1375,7 +1406,7 @@ def main():
         if not bot.browser:
             bot.connect()
         try:
-            bot.step3_submit_to_pms(report_text)
+            bot.step3_submit_to_pms(report_text, is_last_week=is_last_week)
             return True
         finally:
             bot.close()
